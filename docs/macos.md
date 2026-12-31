@@ -26,6 +26,32 @@ xattr -dr com.apple.quarantine /Applications/Boltwarden.app
 Boltwarden runs in the menu bar, without a Dock icon. Its menu opens quick access,
 opens the vault window, and quits. The vault window shows a Dock icon while it is open.
 
+## Client certificates
+
+If your vault requires mutual TLS, use an identity already in your login
+keychain. To install a new one, import the `.p12` or `.pfx` in Keychain Access.
+Check that the certificate appears under **My Certificates** with a private key.
+
+1. Enter the final HTTPS server URL on the login screen, or open the unlock
+   screen for an existing account.
+2. Choose **Client certificate…** and check the server address in the dialog.
+   Hover over an identity to see its full SHA-256 fingerprint.
+3. Select the identity, choose **Save**, then log in or unlock. macOS may ask
+   permission to use the private key, including after an app update.
+
+Boltwarden stores only the certificate fingerprint in a private file for that
+server. Security.framework signs the TLS handshake. The private key stays in
+Keychain. Supported keys are RSA (2048 bits or more) and ECDSA (P-256, P-384
+or P-521). Your server still needs a certificate trusted by Boltwarden.
+
+The choice applies to every account on the same server URL and survives
+forgetting the account. If the certificate expires or is replaced, select
+the new identity. To remove the binding, save **No Keychain certificate**.
+This leaves the identity in Keychain. An explicit Keychain choice takes
+precedence over [PEM configuration](../README.md#client-certificates-mutual-tls).
+If the selected identity is unavailable, choose another or clear the binding
+before unlocking.
+
 ## Quick access shortcut
 
 Open **Settings → General**, select **Quick access shortcut**, and press Return to

@@ -1353,7 +1353,7 @@ impl eframe::App for App {
         // Screens with their own Escape handling must not hide the whole window.
         let escape_handled_by_screen = match self.screen {
             Screen::TwoFactor | Screen::SshApproval | Screen::BrowserApproval => true,
-            Screen::Auth => self.auth_state.confirm_forget,
+            Screen::Auth => self.auth_state.dialog_open(),
             Screen::Search => self.summary_open || self.search_state.view != SearchView::Results,
         };
         if self.window_visible && !escape_handled_by_screen && Self::escape_pressed(ctx) {

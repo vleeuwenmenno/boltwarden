@@ -51,6 +51,11 @@ zbus = { version = "5.19", default-features = false, features = ["blocking-api",
 ksni = { version = "0.3", features = ["blocking"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+security-framework = { version = "3.7", default-features = false, features = ["OSX_10_15"] }
+security-framework-sys = "2.17"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+webpki-roots = "1"
 eframe = { version = "0.37", default-features = false, features = ["wgpu_no_default_features"] }
 wgpu = { version = "30.0", default-features = false, features = ["metal", "std", "wgsl"] }
 libc = "0.2"

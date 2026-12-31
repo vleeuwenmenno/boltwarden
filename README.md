@@ -438,6 +438,32 @@ After a successful login, the app stores the refresh session in:
 The daemon keeps the unlocked vault in memory while it is running. The popup can
 close and reopen without forcing another master-password prompt.
 
+### Client certificates (mutual TLS)
+
+On macOS, enter your HTTPS server URL and choose **Client certificate…** to
+select an identity from [Keychain](docs/macos.md#client-certificates). This
+works without environment variables or a separate PEM file.
+
+On all desktop platforms, you can use a PEM file by setting both variables
+when starting the app. Quit any running Boltwarden daemon first.
+
+```bash
+BW_SERVER=https://vault.example.com \
+BW_CLIENT_CERT="$HOME/.config/boltwarden/client.pem" boltwarden
+```
+
+Use an absolute path to a PEM file containing the client certificate, any
+intermediate certificates in chain order, and the matching unencrypted private
+key. Restrict access to your account (for example, `chmod 600` on macOS and
+Linux). Boltwarden reads the file on login and unlock. Keep it available and
+lock and unlock after replacing it.
+
+Both options use the certificate only for vault API requests to the configured
+HTTPS URL (including port and base path). These requests connect directly, bypassing
+forward proxies, and still verify the server certificate. Other servers and
+services, including website icon downloads, do not receive the certificate.
+Icons may be unavailable if your proxy also requires mTLS for `/icons`.
+
 ## Offline use
 
 After a successful sync, Boltwarden keeps an encrypted offline copy by default.

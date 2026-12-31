@@ -399,6 +399,45 @@ fn device_identifier_path() -> Option<PathBuf> {
     config_path(DEVICE_ID_FILE)
 }
 
+// A separate binding per normalized server lets the login UI and daemon share
+// the selection without putting Keychain identities or key material on the RPC wire.
+#[cfg(target_os = "macos")]
+fn certificate_path(server: &str) -> io::Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let id = data_encoding::HEXLOWER.encode(&Sha256::digest(server.as_bytes()));
+    config_path(&format!("client-certificate-{id}"))
+        .ok_or_else(|| io::Error::other("config directory unavailable"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn client_certificate(server: &str) -> io::Result<Option<String>> {
+    match fs::read_to_string(certificate_path(server)?) {
+        Ok(value)
+            if value.len() == 64 && data_encoding::HEXUPPER.decode(value.as_bytes()).is_ok() =>
+        {
+            Ok(Some(value))
+        }
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid client certificate fingerprint",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_client_certificate(server: &str, fingerprint: Option<&str>) -> io::Result<()> {
+    let path = certificate_path(server)?;
+    if let Some(value) = fingerprint {
+        return write_private_path(&path, value.as_bytes());
+    }
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 pub fn load_saved_session() -> Option<SavedSession> {
     let path = config_path(SESSION_FILE)?;
     let data = Zeroizing::new(fs::read_to_string(path).ok()?);
@@ -805,6 +844,32 @@ mod tests {
         let _ = fs::remove_dir_all(temp);
         assert!(uuid::Uuid::parse_str(&first).is_ok());
         assert_eq!(first, second);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn client_certificate_bindings_are_private_and_server_specific() {
+        use std::os::unix::fs::PermissionsExt;
+        with_test_config(|_| {
+            let server = "https://vault.example/team";
+            let other = "https://vault.example:8443/team";
+            let fingerprint = "AB".repeat(32);
+            set_client_certificate(server, Some(&fingerprint)).unwrap();
+            let path = certificate_path(server).unwrap();
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), fingerprint);
+            assert_eq!(client_certificate(server).unwrap(), Some(fingerprint));
+            assert_eq!(client_certificate(other).unwrap(), None);
+            set_client_certificate(other, Some(&"CD".repeat(32))).unwrap();
+            fs::write(&path, "broken").unwrap();
+            assert!(client_certificate(server).is_err());
+            set_client_certificate(server, None).unwrap();
+            assert_eq!(client_certificate(server).unwrap(), None);
+            assert_eq!(client_certificate(other).unwrap(), Some("CD".repeat(32)));
+        });
     }
 
     #[test]

@@ -2,6 +2,8 @@ pub mod acknowledgements;
 pub mod auth;
 pub mod browser_approval;
 pub mod browser_setup;
+#[cfg(target_os = "macos")]
+mod client_certificate;
 pub mod clipboard_policy;
 pub mod edit;
 pub mod large_password;

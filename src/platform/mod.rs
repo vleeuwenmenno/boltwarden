@@ -137,6 +137,9 @@ pub mod ipc {
 #[path = "ipc_windows.rs"]
 pub mod ipc;
 #[cfg(target_os = "macos")]
+#[path = "keychain_macos.rs"]
+pub mod keychain;
+#[cfg(target_os = "macos")]
 #[path = "login_item_macos.rs"]
 pub mod login_item;
 #[cfg(target_os = "linux")]
