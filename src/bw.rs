@@ -434,14 +434,7 @@ impl BwClient {
             reauth: None,
             verified_unlock: false,
             item_grants: HashMap::new(),
-            client: Client::builder()
-                .https_only(true)
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(4))
-                .timeout(HTTP_TIMEOUT)
-                .user_agent("boltwarden/0.1")
-                .build()
-                .expect("reqwest client"),
+            client: vault_client(None).expect("reqwest client"),
             base_url: std::env::var("BW_SERVER")
                 .ok()
                 .filter(|value| !value.trim().is_empty())
@@ -463,6 +456,18 @@ impl BwClient {
         }
     }
 
+    fn set_server(&mut self, server_url: &str) -> Result<(), BwError> {
+        let base_url = normalize_server_url(server_url)?;
+        if let Some(path) = std::env::var_os("BW_CLIENT_CERT") {
+            let server = std::env::var("BW_SERVER").ok();
+            let identity = vault_identity(&base_url, server.as_deref(), path.as_ref())?;
+            // Replace the pool even on a mismatch so a previous identity cannot follow us.
+            self.client = vault_client(identity)?;
+        }
+        self.base_url = base_url;
+        Ok(())
+    }
+
     pub fn has_session(&self) -> bool {
         self.user_key.is_some() && (self.access_token.is_some() || self.sync_status.offline)
     }
@@ -477,7 +482,7 @@ impl BwClient {
         password: &str,
     ) -> Result<(), BwError> {
         self.verified_unlock = false;
-        self.base_url = normalize_server_url(&saved.server_url)?;
+        self.set_server(&saved.server_url)?;
         self.email = Some(saved.email.clone());
         let master_key = Zeroizing::new(master_key_from_saved(password, saved)?);
         let user_key = unwrap_user_key(&saved.master_key_encrypted_user_key, &master_key)?;
@@ -527,7 +532,7 @@ impl BwClient {
         remember: bool,
     ) -> Result<(), BwError> {
         self.verified_unlock = false;
-        self.base_url = normalize_server_url(server_url)?;
+        self.set_server(server_url)?;
         self.email = Some(email.trim().to_string());
         let prelogin = self.prelogin(email)?;
         let master_key = Zeroizing::new(master_key(email, password, &prelogin)?);
@@ -593,7 +598,7 @@ impl BwClient {
                 "This two-step method is not supported; use the official Bitwarden app".into(),
             ));
         }
-        self.base_url = challenge.base_url.clone();
+        self.set_server(&challenge.base_url)?;
         self.email = Some(challenge.email.trim().to_string());
         self.device_identifier = challenge.device_identifier.clone();
         let submission = TwoFactorSubmission {
@@ -4324,6 +4329,53 @@ fn item_type_name(item_type: i64) -> &'static str {
     }
 }
 
+fn vault_client(identity: Option<reqwest::Identity>) -> Result<Client, BwError> {
+    let mut builder = Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(HTTP_TIMEOUT)
+        .user_agent("boltwarden/0.1");
+    if let Some(identity) = identity {
+        // reqwest also uses the TLS identity for connections to HTTPS forward proxies.
+        builder = builder.no_proxy().identity(identity);
+    }
+    builder.build().map_err(|_| {
+        BwError::Cli("Could not build vault HTTPS client; check BW_CLIENT_CERT and its key".into())
+    })
+}
+
+fn vault_identity(
+    base_url: &str,
+    server: Option<&str>,
+    path: &std::path::Path,
+) -> Result<Option<reqwest::Identity>, BwError> {
+    let configured = server
+        .and_then(|url| normalize_server_url(url).ok())
+        .ok_or_else(|| {
+            BwError::Cli(
+                "Set BW_SERVER to a valid HTTPS vault URL when using BW_CLIENT_CERT".into(),
+            )
+        })?;
+    if configured != base_url {
+        return Ok(None);
+    }
+    if !path.is_absolute() {
+        return Err(BwError::Cli(
+            "BW_CLIENT_CERT must be an absolute path".into(),
+        ));
+    }
+    let pem = Zeroizing::new(
+        std::fs::read(path)
+            .map_err(|e| BwError::Cli(format!("Cannot read BW_CLIENT_CERT: {e}")))?,
+    );
+    reqwest::Identity::from_pem(&pem).map(Some).map_err(|_| {
+        BwError::Cli(
+            "BW_CLIENT_CERT must contain a PEM certificate and unencrypted private key".into(),
+        )
+    })
+}
+
 fn normalize_server_url(server_url: &str) -> Result<String, BwError> {
     let parsed = Url::parse(server_url.trim())
         .map_err(|_| BwError::Cli("Enter a valid HTTPS server URL".into()))?;
@@ -7044,6 +7096,43 @@ mod tests {
             client.browser_matches("https://one.example/", UriMatchType::Host),
             Err(BwError::NotUnlocked)
         ));
+    }
+
+    #[test]
+    fn client_certificate_is_scoped_to_the_normalized_vault_url() {
+        let server = Some("https://VAULT.example.test:443/team/");
+        let missing = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        for other in [
+            "https://vault.example.test.evil.test/team",
+            "https://vault.example.test:8443/team",
+            "https://vault.example.test/team2",
+            "https://vault.bitwarden.com",
+        ] {
+            assert!(vault_identity(other, server, &missing).unwrap().is_none());
+        }
+        let url = "https://vault.example.test/team";
+        let error = vault_identity(url, server, &missing).unwrap_err();
+        assert!(error.to_string().contains("Cannot read BW_CLIENT_CERT"));
+        for invalid in [None, Some(""), Some("http://vault.example.test/team")] {
+            let error = vault_identity(url, invalid, &missing).unwrap_err();
+            assert!(error.to_string().contains("BW_SERVER"));
+        }
+        assert!(vault_identity(url, server, "relative.pem".as_ref()).is_err());
+    }
+
+    #[test]
+    fn invalid_client_pem_is_rejected_without_disclosing_its_contents() {
+        config::with_test_config(|dir| {
+            std::fs::create_dir_all(dir).unwrap();
+            let path = dir.join("client.pem");
+            std::fs::write(&path, "sensitive test data").unwrap();
+            let url = "https://vault.example.test";
+            let error = vault_identity(url, Some(url), &path)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("BW_CLIENT_CERT"));
+            assert!(!error.contains("sensitive test data"));
+        });
     }
 
     #[test]
