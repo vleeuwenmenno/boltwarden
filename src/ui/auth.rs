@@ -16,6 +16,8 @@ pub struct AuthState {
     pub in_flight: bool,
     pub has_saved_session: bool,
     pub confirm_forget: bool,
+    #[cfg(target_os = "macos")]
+    certificate_picker: Option<super::client_certificate::Picker>,
     /// Initial focus still has to be placed (password when the email is known, else email).
     pub focus_password: bool,
     pub notice: Option<String>,
@@ -40,6 +42,8 @@ impl Default for AuthState {
             in_flight: false,
             has_saved_session,
             confirm_forget: false,
+            #[cfg(target_os = "macos")]
+            certificate_picker: None,
             focus_password: true,
             notice: None,
         }
@@ -54,6 +58,14 @@ impl AuthState {
             ..Self::default()
         };
         self.email.clear();
+    }
+
+    pub fn dialog_open(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.certificate_picker.is_some() {
+            return true;
+        }
+        self.confirm_forget
     }
 
     fn can_submit(&self) -> bool {
@@ -117,6 +129,14 @@ pub fn draw_auth(root: &mut egui::Ui, state: &mut AuthState) -> Option<AuthActio
                 draw_login_form(ui, state, &mut action);
             }
         });
+
+    #[cfg(target_os = "macos")]
+    if let Some(picker) = &mut state.certificate_picker {
+        if picker.show(ctx) {
+            state.certificate_picker = None;
+        }
+        return None;
+    }
 
     if state.confirm_forget {
         draw_forget_dialog(ctx, state, &mut action);
@@ -188,6 +208,8 @@ fn draw_unlock_body(ui: &mut egui::Ui, state: &mut AuthState) {
                 .color(t.text_strong),
         );
         ui.label(RichText::new(state.server_url.trim()).color(t.text_faint));
+        #[cfg(target_os = "macos")]
+        certificate_link(ui, state);
         if let Some(notice) = &state.notice {
             ui.add_space(10.0);
             ui.label(RichText::new(notice).color(t.warning));
@@ -203,6 +225,21 @@ fn draw_unlock_body(ui: &mut egui::Ui, state: &mut AuthState) {
     });
 }
 
+#[cfg(target_os = "macos")]
+fn certificate_link(ui: &mut egui::Ui, state: &mut AuthState) {
+    let link = egui::Link::new(RichText::new("Client certificate…").size(theme().small()));
+    if ui.add_enabled(!state.in_flight, link).clicked() {
+        match crate::bw::normalize_server_url(&state.server_url) {
+            Ok(server) => {
+                state.error = None;
+                state.certificate_picker =
+                    Some(super::client_certificate::Picker::open(ui.ctx(), server));
+            }
+            Err(e) => state.error = Some(e.to_string()),
+        }
+    }
+}
+
 fn draw_login_form(ui: &mut egui::Ui, state: &mut AuthState, action: &mut Option<AuthAction>) {
     let t = theme();
     let side = ((ui.available_width() - FORM_WIDTH) / 2.0).max(0.0);
@@ -216,7 +253,15 @@ fn draw_login_form(ui: &mut egui::Ui, state: &mut AuthState, action: &mut Option
                 ui.add_space(8.0);
             }
 
+            #[cfg(not(target_os = "macos"))]
             widgets::field_label(ui, "Server");
+            #[cfg(target_os = "macos")]
+            ui.horizontal(|ui| {
+                widgets::field_label(ui, "Server");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    certificate_link(ui, state)
+                });
+            });
             widgets::text_input(
                 ui,
                 egui::Id::new("login-server"),

@@ -434,7 +434,7 @@ impl BwClient {
             reauth: None,
             verified_unlock: false,
             item_grants: HashMap::new(),
-            client: vault_client(None).expect("reqwest client"),
+            client: vault_client_builder().build().expect("reqwest client"),
             base_url: std::env::var("BW_SERVER")
                 .ok()
                 .filter(|value| !value.trim().is_empty())
@@ -458,12 +458,8 @@ impl BwClient {
 
     fn set_server(&mut self, server_url: &str) -> Result<(), BwError> {
         let base_url = normalize_server_url(server_url)?;
-        if let Some(path) = std::env::var_os("BW_CLIENT_CERT") {
-            let server = std::env::var("BW_SERVER").ok();
-            let identity = vault_identity(&base_url, server.as_deref(), path.as_ref())?;
-            // Replace the pool even on a mismatch so a previous identity cannot follow us.
-            self.client = vault_client(identity)?;
-        }
+        // A pool carrying a client identity must never follow a change of server.
+        self.client = vault_client(&base_url)?;
         self.base_url = base_url;
         Ok(())
     }
@@ -4329,19 +4325,40 @@ fn item_type_name(item_type: i64) -> &'static str {
     }
 }
 
-fn vault_client(identity: Option<reqwest::Identity>) -> Result<Client, BwError> {
-    let mut builder = Client::builder()
+fn vault_client_builder() -> reqwest::blocking::ClientBuilder {
+    Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(4))
         .timeout(HTTP_TIMEOUT)
-        .user_agent("boltwarden/0.1");
-    if let Some(identity) = identity {
-        // reqwest also uses the TLS identity for connections to HTTPS forward proxies.
-        builder = builder.no_proxy().identity(identity);
+        .user_agent("boltwarden/0.1")
+}
+
+fn vault_client(base_url: &str) -> Result<Client, BwError> {
+    let mut builder = vault_client_builder();
+    // reqwest also uses the TLS identity for connections to HTTPS forward proxies.
+    // Always connect directly when an identity is selected.
+    #[cfg(target_os = "macos")]
+    if let Some(selected) = config::client_certificate(base_url)
+        .map_err(|e| BwError::Cli(format!("Cannot read client certificate selection: {e}")))?
+    {
+        let tls = crate::platform::keychain::client_config(&selected).map_err(BwError::Cli)?;
+        return builder
+            .no_proxy()
+            .use_preconfigured_tls(tls)
+            .build()
+            .map_err(|_| {
+                BwError::Cli("Could not configure Keychain client authentication".into())
+            });
+    }
+    if let Some(path) = std::env::var_os("BW_CLIENT_CERT") {
+        let server = std::env::var("BW_SERVER").ok();
+        if let Some(identity) = vault_identity(base_url, server.as_deref(), path.as_ref())? {
+            builder = builder.no_proxy().identity(identity);
+        }
     }
     builder.build().map_err(|_| {
-        BwError::Cli("Could not build vault HTTPS client; check BW_CLIENT_CERT and its key".into())
+        BwError::Cli("Could not build vault HTTPS client. Check BW_CLIENT_CERT and its key".into())
     })
 }
 
@@ -4376,7 +4393,7 @@ fn vault_identity(
     })
 }
 
-fn normalize_server_url(server_url: &str) -> Result<String, BwError> {
+pub(crate) fn normalize_server_url(server_url: &str) -> Result<String, BwError> {
     let parsed = Url::parse(server_url.trim())
         .map_err(|_| BwError::Cli("Enter a valid HTTPS server URL".into()))?;
     if parsed.scheme() != "https"

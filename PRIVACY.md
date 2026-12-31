@@ -48,6 +48,13 @@ changes. The server operator's privacy policy also applies. Your master password
 is processed locally for key derivation and verification; encrypted vault items
 and derived authentication information are exchanged with the server.
 
+If you configure mutual TLS, the vault server or its reverse proxy can request
+your client certificate during the TLS handshake. This can identify you before
+login. On macOS, Boltwarden saves the chosen Keychain certificate's fingerprint
+per server until you clear that choice. The private key stays in Keychain.
+The optional PEM mode reads the certificate and key from the file you specify.
+Neither mode sends the private key to the server.
+
 An encrypted refresh session and, if enabled, an encrypted offline vault copy
 are stored in your user configuration directory. The unlocked vault is held in
 memory. The desktop also stores settings, recent item identifiers, pairing records,
